@@ -75,6 +75,9 @@ def _s3(endpoint: str):
         aws_secret_access_key=_env("S3_SECRET"),
         config=Config(
             signature_version="s3v4",
+            connect_timeout=5,
+            read_timeout=30,
+            retries={"max_attempts": 2},
             s3={"addressing_style": "path"},
             # Newer botocore adds CRC checksums to presigned uploads by default,
             # which plain HTTP clients would then have to send. Opt out.

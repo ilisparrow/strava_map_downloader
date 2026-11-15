@@ -4,6 +4,9 @@ services:
     image: ghcr.io/ilisparrow/strava_hub:${IMAGE_TAG:-latest}
     container_name: strava_hub
     restart: unless-stopped
+    # Default bridge (172.17.0.0/16): ufw only lets 172.16.0.0/12 reach the host
+    # gateway, and a compose-created network can land in 192.168.x.
+    network_mode: bridge
     ports:
       - "172.17.0.1:8150:8000"
     env_file: ./cfg/hub.env

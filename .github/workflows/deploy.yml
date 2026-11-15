@@ -37,6 +37,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false   # build record artifacts hit the Actions storage quota
         with:
           context: .
           push: true
