@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heatmap Archive</title>
+<meta name="description" content="Community archive of the Strava global heatmap: see which areas are archived and help archive the rest.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a65; --line: #e3e1db;
+  --accent: #e8590c; --code-bg: #f0eee9;
+  --archived: #2f9e44; --uploaded: #1c7ed6; --in_progress: #f08c00; --partial: #9c36b5;
+  --grid: rgba(40, 40, 40, .18);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141414; --panel: #1d1d1c; --text: #ecebe8; --muted: #9a9993; --line: #2f2f2d;
+    --accent: #ff8a3d; --code-bg: #262624;
+    --archived: #51cf66; --uploaded: #4dabf7; --in_progress: #fcc419; --partial: #da77f2;
+    --grid: rgba(255, 255, 255, .16);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: grid; grid-template-rows: auto 1fr; }
+header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line);
+  background: var(--panel); flex-wrap: wrap; }
+header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+header h1 span { color: var(--accent); }
+.stats { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+.stats b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
+main { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
+#map { min-height: 300px; background: var(--bg); }
+aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 16px; }
+aside h2 { font-size: 15px; margin: 0 0 4px; }
+aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 20px 0 8px; font-weight: 600; }
+.muted { color: var(--muted); }
+.legend { display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; align-items: center; font-size: 13px; }
+.sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+.sw.free { border: 1.5px dashed var(--muted); }
+.badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 2px 8px;
+  border-radius: 99px; background: var(--code-bg); }
+pre { background: var(--code-bg); border-radius: 8px; padding: 34px 12px 10px; margin: 8px 0; font-size: 12.5px;
+  white-space: pre-wrap; overflow-wrap: anywhere; position: relative; }
+button.copy { position: absolute; top: 6px; right: 6px; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); border-radius: 6px; font-size: 12px; padding: 2px 8px; cursor: pointer; }
+button.copy:hover { border-color: var(--accent); }
+ol { padding-left: 18px; margin: 6px 0; } li { margin: 4px 0; }
+.list { list-style: none; padding: 0; margin: 0; }
+.list li { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.list li:last-child { border-bottom: 0; }
+.list a { color: var(--text); text-decoration: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.list a:hover { color: var(--accent); }
+.close { float: right; border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; line-height: 1; }
+.leaflet-container { font: inherit; }
+.basemap { filter: grayscale(.85) contrast(.9) brightness(1.04); }
+@media (prefers-color-scheme: dark) { .basemap { filter: grayscale(.9) invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); } }
+@media (max-width: 760px) {
+  body { grid-template-rows: auto auto auto; height: auto; }
+  main { grid-template-columns: 1fr; }
+  #map { height: 60vh; }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Heatmap <span>Archive</span></h1>
+  <div class="stats" id="stats">Loading…</div>
+</header>
+<main>
+  <div id="map" aria-label="Map of archived areas"></div>
+  <aside id="panel"></aside>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const ORIGIN = location.origin;
+const STATE_LABEL = { archived: "Archived", uploaded: "Uploaded, being processed", in_progress: "In progress",
+  partial: "Partially archived", free: "Not archived yet" };
+let GRID_Z = 6, areas = new Map(), selected = null, selectedLayer = null;
+
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "class" ? n.className = v : n.setAttribute(k, v);
+  for (const k of kids) n.append(k);
+  return n;
+};
+const fmt = (n) => Number(n).toLocaleString();
+const date = (t) => t ? new Date(t * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+const ago = (t) => { const s = Date.now() / 1000 - t;
+  return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : date(t); };
+
+// ---- tile math (web mercator) ----
+const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
+const tile2lat = (y, z) => { const n = Math.PI - 2 * Math.PI * y / 2 ** z; return 180 / Math.PI * Math.atan(Math.sinh(n)); };
+const cellBounds = (z, x, y) => [[tile2lat(y + 1, z), tile2lon(x, z)], [tile2lat(y, z), tile2lon(x + 1, z)]];
+function latlngToCell(ll, z) {
+  const lat = Math.max(-85.0511, Math.min(85.0511, ll.lat)) * Math.PI / 180;
+  const lon = ((ll.lng + 180) % 360 + 360) % 360 - 180;
+  const n = 2 ** z;
+  const x = Math.min(n - 1, Math.floor((lon + 180) / 360 * n));
+  const y = Math.min(n - 1, Math.floor((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n));
+  return `${z}/${x}/${y}`;
+}
+
+// ---- map ----
+const map = L.map("map", { worldCopyJump: true, minZoom: 2 }).setView([46, 6], 4);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 18, className: "basemap",
+}).addTo(map);
+
+const Grid = L.GridLayer.extend({
+  createTile(c) {
+    const t = document.createElement("canvas"), size = this.getTileSize();
+    t.width = size.x; t.height = size.y;
+    const g = t.getContext("2d"); g.strokeStyle = css("--grid"); g.lineWidth = 1;
+    if (c.z <= GRID_Z) {
+      const step = size.x / 2 ** (GRID_Z - c.z);
+      if (step < 12) return t;
+      for (let p = 0; p < size.x; p += step) {
+        g.beginPath(); g.moveTo(p + .5, 0); g.lineTo(p + .5, size.y); g.stroke();
+        g.beginPath(); g.moveTo(0, p + .5); g.lineTo(size.x, p + .5); g.stroke();
+      }
+    } else {
+      const k = 2 ** (c.z - GRID_Z);
+      if (c.x % k === 0) { g.beginPath(); g.moveTo(.5, 0); g.lineTo(.5, size.y); g.stroke(); }
+      if (c.y % k === 0) { g.beginPath(); g.moveTo(0, .5); g.lineTo(size.x, .5); g.stroke(); }
+    }
+    return t;
+  },
+});
+new Grid({ pane: "overlayPane" }).addTo(map);
+const areaLayer = L.layerGroup().addTo(map);
+
+function drawAreas() {
+  areaLayer.clearLayers();
+  for (const a of areas.values()) {
+    const [z, x, y] = a.area.split("/").map(Number);
+    L.rectangle(cellBounds(z, x, y), { color: css(`--${a.state}`), weight: 1, fillOpacity: a.state === "archived" ? .38 : .28,
+      interactive: false }).addTo(areaLayer);
+  }
+}
+
+map.on("click", (e) => select(latlngToCell(e.latlng, GRID_Z), false));
+
+// ---- panel ----
+const panel = document.getElementById("panel");
+
+function copyBlock(text) {
+  const pre = el("pre", {}, text);
+  const b = el("button", { class: "copy", type: "button" }, "Copy");
+  b.onclick = async () => { try { await navigator.clipboard.writeText(text); b.textContent = "Copied"; }
+    catch { b.textContent = "Select & copy"; } setTimeout(() => b.textContent = "Copy", 1500); };
+  pre.append(b);
+  return pre;
+}
+
+function legend() {
+  const box = el("div", { class: "legend" });
+  for (const s of ["archived", "partial", "uploaded", "in_progress"]) {
+    box.append(el("span", { class: "sw", style: `background:${css(`--${s}`)}` }), el("span", {}, STATE_LABEL[s]));
+  }
+  box.append(el("span", { class: "sw free" }), el("span", {}, STATE_LABEL.free));
+  return box;
+}
+
+async function showHome() {
+  selected = null;
+  if (selectedLayer) { selectedLayer.remove(); selectedLayer = null; }
+  history.replaceState(null, "", location.pathname);
+  panel.replaceChildren(
+    el("h2", {}, "Help archive the heatmap"),
+    el("p", { class: "muted" }, "The world is split into cells. Click any cell on the map to see who archived it, or to archive it yourself."),
+    el("h3", {}, "How it works"),
+    (() => { const ol = el("ol");
+      ol.append(el("li", {}, "Pick a cell that is not archived yet and copy its command."),
+        el("li", {}, "The script reserves the cell and downloads its tiles on your computer, with your own Strava login. Your cookie is only sent to Strava, never to this site."),
+        el("li", {}, "The tiles are uploaded here. You keep your own copy."));
+      return ol; })(),
+    el("h3", {}, "Legend"), legend(),
+    el("h3", {}, "Recent activity"), el("ul", { class: "list", id: "activity" }, el("li", { class: "muted" }, "Loading…")),
+  );
+  try {
+    const { activity } = await (await fetch("/api/activity?limit=15")).json();
+    const ul = document.getElementById("activity");
+    if (!ul) return;
+    ul.replaceChildren(...(activity.length ? activity.map((a) => {
+      const link = el("a", { href: `#area=${a.area}` }, a.area);
+      link.onclick = (ev) => { ev.preventDefault(); select(a.area, true); };
+      const state = a.status === "active" ? "in progress" : a.status === "complete" ? "uploaded" : a.status === "abandoned" ? "partial" : a.status;
+      return el("li", {}, el("span", {}, link, " ", el("span", { class: "muted" }, `· ${a.name || "anonymous"}`)),
+        el("span", { class: "muted" }, `${state} · ${ago(a.updated_at)}`));
+    }) : [el("li", { class: "muted" }, "Nothing yet. Be the first!")]));
+  } catch { /* keep placeholder */ }
+}
+
+async function select(area, fly) {
+  selected = area;
+  history.replaceState(null, "", `#area=${area}`);
+  const [z, x, y] = area.split("/").map(Number);
+  const bounds = cellBounds(z, x, y);
+  if (selectedLayer) selectedLayer.remove();
+  selectedLayer = L.rectangle(bounds, { color: css("--accent"), weight: 2.5, fill: false, interactive: false }).addTo(map);
+  if (fly) map.flyToBounds(bounds, { padding: [60, 60], maxZoom: 8, duration: .6 });
+
+  const close = el("button", { class: "close", type: "button", "aria-label": "Close" }, "×");
+  close.onclick = showHome;
+  panel.replaceChildren(close, el("h2", {}, `Cell ${area}`), el("p", { class: "muted" }, "Loading…"));
+  let data;
+  try { data = await (await fetch(`/api/areas/${area}`)).json(); } catch { return; }
+  if (selected !== area) return;
+  const s = data.summary;
+  const centre = [(bounds[0][0] + bounds[1][0]) / 2, (bounds[0][1] + bounds[1][1]) / 2].map((v) => v.toFixed(2)).join(", ");
+  const body = [close, el("h2", {}, `Cell ${area}`), el("p", { class: "muted" }, `Around ${centre}`),
+    el("span", { class: "badge" }, el("span", { class: s.state === "free" ? "sw free" : "sw", style: s.state === "free" ? "" : `background:${css(`--${s.state}`)}` }), STATE_LABEL[s.state])];
+
+  if (s.state === "in_progress") body.push(el("p", {}, `${s.active_name || "Someone"} started archiving this cell ${ago(s.active_since)}.`));
+  if (s.last_archived_at) body.push(el("p", {}, `Last archived ${date(s.last_archived_at)} · ${fmt(s.tiles)} tiles`));
+  if (s.contributors && s.contributors.length) body.push(el("p", { class: "muted" }, `By ${s.contributors.join(", ")}`));
+
+  if (s.state !== "in_progress" && s.state !== "uploaded") {
+    body.push(el("h3", {}, s.state === "free" ? "Archive this cell" : "Refresh this cell"),
+      el("p", { class: "muted" }, "Needs Python 3. Run in a terminal:"),
+      copyBlock(`curl -fsSO ${ORIGIN}/contribute.py\npython3 contribute.py --area ${area} --name "Your name"`),
+      el("p", { class: "muted" }, "Tiles are saved in ./strava_tiles. Re-run the same command to resume if it stops."));
+  }
+  if (data.history.length) {
+    body.push(el("h3", {}, "History"));
+    body.push(el("ul", { class: "list" }, ...data.history.map((h) => el("li", {},
+      el("span", {}, h.name || "anonymous"),
+      el("span", { class: "muted" }, `${h.status === "active" ? "in progress" : h.status === "complete" ? "uploaded" : h.status} · ${date(h.archived_at || h.completed_at || h.created_at)}${h.tiles ? ` · ${fmt(h.tiles)} tiles` : ""}`)))));
+  }
+  panel.replaceChildren(...body);
+}
+
+// ---- data ----
+async function refresh() {
+  try {
+    const [a, st] = await Promise.all([fetch("/api/areas").then((r) => r.json()), fetch("/api/stats").then((r) => r.json())]);
+    GRID_Z = a.grid_zoom;
+    areas = new Map(a.areas.map((x) => [x.area, x]));
+    drawAreas();
+    const pct = (st.areas_archived / st.areas_total * 100);
+    document.getElementById("stats").replaceChildren(
+      el("span", {}, el("b", {}, fmt(st.areas_archived)), ` cells archived (${pct < 1 && pct > 0 ? pct.toFixed(2) : pct.toFixed(1)}%)`),
+      el("span", {}, el("b", {}, fmt(st.areas_in_progress)), " in progress"),
+      el("span", {}, el("b", {}, fmt(st.tiles)), " tiles"),
+      el("span", {}, el("b", {}, fmt(st.contributors)), " contributors"));
+  } catch {
+    document.getElementById("stats").textContent = "Could not reach the archive.";
+  }
+}
+
+refresh();
+setInterval(refresh, 60_000);
+const m = location.hash.match(/area=(\d+\/\d+\/\d+)/);
+m ? select(m[1], true) : showHome();
+</script>
+</body>
+</html>

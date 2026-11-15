@@ -1,0 +1,11 @@
+# Throwaway Garage for local testing, same version as the VPS.
+services:
+  garage:
+    image: dxflrs/garage:v2.3.0
+    container_name: strava-dev-garage
+    ports:
+      - "127.0.0.1:3900:3900"
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - ./garage-data/meta:/var/lib/garage/meta
+      - ./garage-data/data:/var/lib/garage/data

@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+*.sqlite*
+dev/.env
+dev/garage.toml
+dev/garage-data/
+dev/work/
+strava_tiles/
+dev/hub.log

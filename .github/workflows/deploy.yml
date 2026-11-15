@@ -1,0 +1,60 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths: [hub/**, contrib/**, Dockerfile, .github/workflows/deploy.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Smoke test
+        run: |
+          python -m pip install -q -r hub/requirements.txt
+          python -m py_compile hub/app.py contrib/contribute.py puller/puller.py
+
+      - id: t
+        run: |
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ steps.t.outputs.owner }}/strava_hub:${{ steps.t.outputs.sha }}
+            ghcr.io/${{ steps.t.outputs.owner }}/strava_hub:latest
+
+      - name: Deploy to VPS
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.t.outputs.sha }}
+        run: |
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/deploy_key && chmod 600 ~/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/known_hosts
+          # The key is restricted to running ~/strava_hub/deploy.sh; the "command" is the tag.
+          echo "$GHCR_TOKEN" | ssh -i ~/deploy_key -o UserKnownHostsFile=~/known_hosts -o IdentitiesOnly=yes \
+            "$SSH_USER@$SSH_HOST" "$TAG"

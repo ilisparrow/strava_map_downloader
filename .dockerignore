@@ -1,0 +1,7 @@
+.git
+dev
+puller
+deploy
+**/__pycache__
+*.sqlite*
+strava_tiles

@@ -1,0 +1,11 @@
+# Lives in ~/strava_hub on the VPS. IMAGE_TAG comes from ./.env, written by deploy.sh.
+services:
+  hub:
+    image: ghcr.io/ilisparrow/strava_hub:${IMAGE_TAG:-latest}
+    container_name: strava_hub
+    restart: unless-stopped
+    ports:
+      - "172.17.0.1:8150:8000"
+    env_file: ./cfg/hub.env
+    volumes:
+      - ./data:/data
