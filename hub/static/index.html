@@ -54,6 +54,11 @@ ol { padding-left: 18px; margin: 6px 0; } li { margin: 4px 0; }
 .list a { color: var(--text); text-decoration: none; font-weight: 600; font-variant-numeric: tabular-nums; }
 .list a:hover { color: var(--accent); }
 .close { float: right; border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; line-height: 1; }
+input.country { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  color: var(--text); font: inherit; }
+input.country:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.meter { height: 8px; border-radius: 99px; background: var(--code-bg); overflow: hidden; margin: 8px 0 4px; }
+.meter > div { height: 100%; background: var(--archived); }
 .leaflet-container { font: inherit; }
 .basemap { filter: grayscale(.85) contrast(.9) brightness(1.04); }
 @media (prefers-color-scheme: dark) { .basemap { filter: grayscale(.9) invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); } }
@@ -76,11 +81,14 @@ ol { padding-left: 18px; margin: 6px 0; } li { margin: 4px 0; }
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
 <script>
 const ORIGIN = location.origin;
 const STATE_LABEL = { archived: "Archived", uploaded: "Uploaded, being processed", in_progress: "In progress",
   partial: "Partially archived", free: "Not archived yet" };
-let GRID_Z = 6, areas = new Map(), selected = null, selectedLayer = null;
+const COUNTRIES_URL = "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json";
+const HOURS_PER_CELL = 3;  // 262,144 zoom-15 tiles at ~25 tiles/s
+let GRID_Z = 6, areas = new Map(), selected = null, selectedLayer = null, countries = null;
 
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const el = (tag, attrs = {}, ...kids) => {
@@ -141,7 +149,8 @@ function drawAreas() {
   areaLayer.clearLayers();
   for (const a of areas.values()) {
     const [z, x, y] = a.area.split("/").map(Number);
-    L.rectangle(cellBounds(z, x, y), { color: css(`--${a.state}`), weight: 1, fillOpacity: a.state === "archived" ? .38 : .28,
+    const fill = a.state === "archived" ? (a.copies > 1 ? .6 : .35) : .28;  // darker when archived more than once
+    L.rectangle(cellBounds(z, x, y), { color: css(`--${a.state}`), weight: 1, fillOpacity: fill,
       interactive: false }).addTo(areaLayer);
   }
 }
@@ -162,7 +171,9 @@ function copyBlock(text) {
 
 function legend() {
   const box = el("div", { class: "legend" });
-  for (const s of ["archived", "partial", "uploaded", "in_progress"]) {
+  box.append(el("span", { class: "sw", style: `background:${css("--archived")};opacity:.6` }), el("span", {}, "Archived once"),
+    el("span", { class: "sw", style: `background:${css("--archived")}` }), el("span", {}, "Archived 2 or more times"));
+  for (const s of ["partial", "uploaded", "in_progress"]) {
     box.append(el("span", { class: "sw", style: `background:${css(`--${s}`)}` }), el("span", {}, STATE_LABEL[s]));
   }
   box.append(el("span", { class: "sw free" }), el("span", {}, STATE_LABEL.free));
@@ -172,16 +183,19 @@ function legend() {
 async function showHome() {
   selected = null;
   if (selectedLayer) { selectedLayer.remove(); selectedLayer = null; }
+  countryLayer.clearLayers();
   history.replaceState(null, "", location.pathname);
   panel.replaceChildren(
     el("h2", {}, "Help archive the heatmap"),
     el("p", { class: "muted" }, "The world is split into cells. Click any cell on the map to see who archived it, or to archive it yourself."),
+    el("h3", {}, "Find a country"), countryPicker(),
     el("h3", {}, "How it works"),
     (() => { const ol = el("ol");
-      ol.append(el("li", {}, "Pick a cell that is not archived yet and copy its command."),
+      ol.append(el("li", {}, "Pick a cell or a country that is not archived yet and copy its command."),
         el("li", {}, "The script reserves the cell and downloads its tiles on your computer, with your own Strava login. Your cookie is only sent to Strava, never to this site."),
         el("li", {}, "The tiles are uploaded here. You keep your own copy."));
       return ol; })(),
+    el("p", { class: "muted" }, "Bulk downloading may break Strava's terms of service, and Strava can block the account used. Use it knowing that."),
     el("h3", {}, "Legend"), legend(),
     el("h3", {}, "Recent activity"), el("ul", { class: "list", id: "activity" }, el("li", { class: "muted" }, "Loading…")),
   );
@@ -220,20 +234,121 @@ async function select(area, fly) {
     el("span", { class: "badge" }, el("span", { class: s.state === "free" ? "sw free" : "sw", style: s.state === "free" ? "" : `background:${css(`--${s.state}`)}` }), STATE_LABEL[s.state])];
 
   if (s.state === "in_progress") body.push(el("p", {}, `${s.active_name || "Someone"} started archiving this cell ${ago(s.active_since)}.`));
+  if (s.copies > 1) body.push(el("p", {}, `Archived ${s.copies} times.`));
   if (s.last_archived_at) body.push(el("p", {}, `Last archived ${date(s.last_archived_at)} · ${fmt(s.tiles)} tiles`));
   if (s.contributors && s.contributors.length) body.push(el("p", { class: "muted" }, `By ${s.contributors.join(", ")}`));
 
   if (s.state !== "in_progress" && s.state !== "uploaded") {
     body.push(el("h3", {}, s.state === "free" ? "Archive this cell" : "Refresh this cell"),
-      el("p", { class: "muted" }, "Needs Python 3. Run in a terminal:"),
+      el("p", { class: "muted" }, "Needs Python 3 and a Strava account. Run in a terminal:"),
       copyBlock(`curl -fsSO ${ORIGIN}/contribute.py\npython3 contribute.py --area ${area} --name "Your name"`),
-      el("p", { class: "muted" }, "Tiles are saved in ./strava_tiles. Re-run the same command to resume if it stops."));
+      el("p", { class: "muted" }, `It asks for your Strava cookies and explains where to find them. Takes about ${HOURS_PER_CELL} hours. `
+        + "Tiles are saved in ./strava_tiles. Re-run the same command to resume if it stops."));
   }
   if (data.history.length) {
     body.push(el("h3", {}, "History"));
     body.push(el("ul", { class: "list" }, ...data.history.map((h) => el("li", {},
       el("span", {}, h.name || "anonymous"),
       el("span", { class: "muted" }, `${h.status === "active" ? "in progress" : h.status === "complete" ? "uploaded" : h.status} · ${date(h.archived_at || h.completed_at || h.created_at)}${h.tiles ? ` · ${fmt(h.tiles)} tiles` : ""}`)))));
+  }
+  panel.replaceChildren(...body);
+}
+
+// ---- countries ----
+const countryLayer = L.layerGroup().addTo(map);
+
+async function loadCountries() {
+  if (!countries) {
+    const topo = await (await fetch(COUNTRIES_URL)).json();
+    countries = new Map(topojson.feature(topo, topo.objects.countries).features
+      .filter((f) => f.geometry).map((f) => [f.properties.name, f]));
+  }
+  return countries;
+}
+
+function countryPicker() {
+  const input = el("input", { class: "country", list: "country-list", placeholder: "Type a country name", "aria-label": "Country" });
+  const list = el("datalist", { id: "country-list" });
+  input.addEventListener("focus", async () => {
+    try { list.replaceChildren(...[...(await loadCountries()).keys()].sort().map((n) => el("option", { value: n }))); }
+    catch { input.placeholder = "Could not load the country list"; }
+  }, { once: true });
+  input.addEventListener("change", () => { if (countries && countries.has(input.value)) selectCountry(input.value); });
+  return el("div", {}, input, list);
+}
+
+function inPolygon(lon, lat, rings) {  // even-odd rule, so holes work
+  let hit = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [x1, y1] = ring[i], [x2, y2] = ring[j];
+      if ((y1 > lat) !== (y2 > lat) && lon < x1 + (lat - y1) * (x2 - x1) / (y2 - y1)) hit = !hit;
+    }
+  }
+  return hit;
+}
+
+// Every grid cell the country touches: cells its border passes through, plus cells inside it.
+function countryCells(feature) {
+  const g = feature.geometry, polys = g.type === "Polygon" ? [g.coordinates] : g.coordinates, size = 2 ** GRID_Z;
+  const cells = new Set(), add = (x, y) => cells.add(`${GRID_Z}/${x % size}/${y}`);
+  const tx = (lon) => Math.floor((lon + 180) / 360 * size);  // not wrapped: lon may go past 180, see below
+  const ty = (lat) => Number(latlngToCell({ lat, lng: 0 }, GRID_Z).split("/")[2]);
+  for (let rings of polys) {
+    // A border crossing the 180° meridian jumps from 180 to -180. Shift it to 0..360 so it stays in one piece.
+    if (rings[0].some((p, i) => i && Math.abs(p[0] - rings[0][i - 1][0]) > 180)) {
+      rings = rings.map((r) => r.map(([lon, lat]) => [lon < 0 ? lon + 360 : lon, lat]));
+    }
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const outer = rings[0];
+    for (let i = 0; i < outer.length; i++) {
+      const [a, b] = [outer[i], outer[(i + 1) % outer.length]];
+      const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / .5) || 1;  // sample long straight borders too
+      for (let k = 0; k < steps; k++) {
+        const x = tx(a[0] + (b[0] - a[0]) * k / steps), y = ty(a[1] + (b[1] - a[1]) * k / steps);
+        add(x, y);
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+    }
+    for (let x = x0; x <= x1; x++) {
+      for (let y = y0; y <= y1; y++) {
+        const [[s, w], [n, e]] = cellBounds(GRID_Z, x, y);
+        if (inPolygon((w + e) / 2, (s + n) / 2, rings)) add(x, y);
+      }
+    }
+  }
+  return [...cells].sort();
+}
+
+async function selectCountry(name) {
+  let f;
+  try { f = (await loadCountries()).get(name); } catch { return; }
+  if (!f) return showHome();
+  selected = null;
+  if (selectedLayer) { selectedLayer.remove(); selectedLayer = null; }
+  history.replaceState(null, "", `#country=${encodeURIComponent(name)}`);
+  countryLayer.clearLayers();
+  const outline = L.geoJSON(f, { style: { color: css("--accent"), weight: 2, fill: false }, interactive: false }).addTo(countryLayer);
+  map.flyToBounds(outline.getBounds(), { padding: [40, 40], maxZoom: 7, duration: .6 });
+
+  const cells = countryCells(f), stateOf = (c) => (areas.get(c) || { state: "free" }).state;
+  const archived = cells.filter((c) => stateOf(c) === "archived").length;
+  const busy = cells.filter((c) => stateOf(c) === "in_progress" || stateOf(c) === "uploaded").length;
+  const todo = cells.filter((c) => stateOf(c) === "free" || stateOf(c) === "partial");
+  const pct = archived / cells.length * 100;
+  const close = el("button", { class: "close", type: "button", "aria-label": "Close" }, "×");
+  close.onclick = showHome;
+  const body = [close, el("h2", {}, name),
+    el("div", { class: "meter", role: "img", "aria-label": `${pct.toFixed(0)}% archived` }, el("div", { style: `width:${pct}%` })),
+    el("p", {}, `${fmt(archived)} of ${fmt(cells.length)} cells archived (${pct.toFixed(0)}%)${busy ? `, ${busy} in progress` : ""}.`)];
+  if (todo.length) {
+    body.push(el("h3", {}, `Archive the ${todo.length === 1 ? "remaining cell" : `${todo.length} remaining cells`}`),
+      el("p", { class: "muted" }, "Needs Python 3 and a Strava account. Run in a terminal:"),
+      copyBlock(`curl -fsSO ${ORIGIN}/contribute.py\npython3 contribute.py --area ${todo.join(" ")} --name "Your name"`),
+      el("p", { class: "muted" }, `Cells are done one after the other, about ${HOURS_PER_CELL} hours each `
+        + `(${fmt(todo.length * HOURS_PER_CELL)} hours in total). Stop any time and re-run the same command to resume.`));
+  } else {
+    body.push(el("p", {}, "Every cell of this country is archived or in progress. Thank you!"));
   }
   panel.replaceChildren(...body);
 }
@@ -256,10 +371,9 @@ async function refresh() {
   }
 }
 
-refresh();
 setInterval(refresh, 60_000);
-const m = location.hash.match(/area=(\d+\/\d+\/\d+)/);
-m ? select(m[1], true) : showHome();
+const m = location.hash.match(/area=(\d+\/\d+\/\d+)/), c = location.hash.match(/country=([^&]+)/);
+refresh().then(() => c ? selectCountry(decodeURIComponent(c[1])) : m ? select(m[1], true) : showHome());
 </script>
 </body>
 </html>

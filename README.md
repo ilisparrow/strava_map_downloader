@@ -35,19 +35,24 @@ contribute.py                  hub: FastAPI + SQLite (Docker)             puller
 | `.github/workflows/deploy.yml` | Push to `main` → build image → deploy |
 | `dev/` | Local Garage + hub for testing |
 
-## Plugging in the real downloader
+## The downloader
 
-Replace `download_area()` in `contrib/contribute.py`. Contract: write every tile
-of area `z/x/y` as `out_dir/<zoom>/<x>/<y>.png`, skip tiles already on disk, and
-send the cookie to Strava only. The rest of the script (resume, chunking,
-upload) does not change. Pushing to `main` redeploys, and the hub serves the new
-script at `/contribute.py`.
+`download_area()` in `contrib/contribute.py` fetches the zoom-15 "hot" heatmap
+for every tile of the area into `out_dir/15/<x>/<y>.png`, and lists tiles with
+no activity (404) in `out_dir/empty.txt`. It speeds up step by step, backs off
+on 429, waits out network outages, and asks for fresh cookies when Strava
+refuses them. An area is only reported complete when every tile answered 200
+or 404. Otherwise what was downloaded is uploaded and the area shows as
+partial. Self-check, no network: `cd contrib && python3 test_contribute.py`.
+
+Pushing to `main` redeploys, and the hub serves the new script at `/contribute.py`.
 
 ## Contributing (what users run)
 
 ```bash
 curl -fsSO https://strava.iliasamri.com/contribute.py
 python3 contribute.py --area 6/33/22 --name "Your name"   # re-run to resume
+python3 contribute.py --area 6/31/25 6/32/25 --name "Your name"   # several areas, e.g. a whole country from the map
 ```
 
 ## Owner: draining the inbox

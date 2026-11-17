@@ -363,6 +363,7 @@ def _area_summaries(db: sqlite3.Connection, area: str | None = None) -> list[dic
             "area": key,
             "state": state,
             "tiles": latest["tiles"] if latest else 0,
+            "copies": len(archived) + len(uploaded),  # complete downloads of the area, by anyone
             "last_archived_at": (latest["archived_at"] or latest["updated_at"]) if latest else None,
             "contributors": names,
             "active_since": active[0]["created_at"] if active else None,
