@@ -55,15 +55,15 @@ python3 contribute.py --area 6/33/22 --name "Your name"   # re-run to resume
 python3 contribute.py --area 6/31/25 6/32/25 --name "Your name"   # several areas, e.g. a whole country from the map
 ```
 
-## Owner: draining the inbox
+## Owner: pulling the tiles
 
 ```bash
-mkdir -p ~/.config/strava-hub && echo '<ADMIN_TOKEN>' > ~/.config/strava-hub/admin_token
-chmod 600 ~/.config/strava-hub/admin_token
-python3 puller/puller.py --archive ~/strava_archive --loop 300
+./00_pull_images.sh                       # every 10 min into ~/strava_archive
+ARCHIVE=/data/strava ./00_pull_images.sh  # elsewhere
 ```
 
-`ADMIN_TOKEN` is in `~/strava_hub/cfg/hub.env` on the VPS.
+Needs the admin token in `~/.config/strava-hub/admin_token` (from
+`~/strava_hub/cfg/hub.env` on the VPS).
 
 ## Deploying
 

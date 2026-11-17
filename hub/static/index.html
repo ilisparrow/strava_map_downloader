@@ -57,6 +57,21 @@ ol { padding-left: 18px; margin: 6px 0; } li { margin: 4px 0; }
 input.country { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
   color: var(--text); font: inherit; }
 input.country:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.search { position: relative; }
+.results { list-style: none; margin: 4px 0 0; padding: 4px; position: absolute; left: 0; right: 0; top: 100%; z-index: 1000;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, .12); }
+.results:empty { display: none; }
+.results li { padding: 6px 8px; border-radius: 6px; cursor: pointer; margin: 0; }
+.results li.muted { cursor: default; }
+.results li[aria-selected="true"], .results li:not(.muted):hover { background: var(--code-bg); }
+.btn { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; font: inherit;
+  font-size: 13px; padding: 5px 10px; cursor: pointer; margin: 8px 8px 0 0; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.list button.x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+.list button.x:hover { color: var(--accent); }
+.hint { font-size: 12.5px; }
+kbd { font: inherit; font-size: 11.5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--code-bg); }
 .meter { height: 8px; border-radius: 99px; background: var(--code-bg); overflow: hidden; margin: 8px 0 4px; }
 .meter > div { height: 100%; background: var(--archived); }
 .leaflet-container { font: inherit; }
@@ -88,7 +103,13 @@ const STATE_LABEL = { archived: "Archived", uploaded: "Uploaded, being processed
   partial: "Partially archived", free: "Not archived yet" };
 const COUNTRIES_URL = "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json";
 const HOURS_PER_CELL = 3;  // 262,144 zoom-15 tiles at ~25 tiles/s
-let GRID_Z = 6, areas = new Map(), selected = null, selectedLayer = null, countries = null;
+let GRID_Z = 6, areas = new Map(), selected = null, selectedLayer = null;
+const picked = new Set();  // cells selected for one multi-area command
+const stateOf = (c) => (areas.get(c) || { state: "free" }).state;
+const isBusy = (c) => ["in_progress", "uploaded"].includes(stateOf(c));
+const cellXY = (c) => c.split("/").slice(1).map(Number);
+const byCell = (a, b) => { const [ax, ay] = cellXY(a), [bx, by] = cellXY(b); return ax - bx || ay - by; };
+const plural = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
 
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const el = (tag, attrs = {}, ...kids) => {
@@ -155,7 +176,70 @@ function drawAreas() {
   }
 }
 
-map.on("click", (e) => select(latlngToCell(e.latlng, GRID_Z), false));
+// ---- multi-selection ----
+map.createPane("picked").style.zIndex = 450;  // above the area colours
+const pickLayer = L.layerGroup().addTo(map);
+
+function drawPicked() {
+  pickLayer.clearLayers();
+  for (const c of picked) {
+    const [x, y] = cellXY(c);
+    L.rectangle(cellBounds(GRID_Z, x, y), { pane: "picked", color: css("--accent"), weight: 1.5, fillOpacity: .22,
+      interactive: false }).addTo(pickLayer);
+  }
+}
+
+function setPicked(cells, on) {
+  for (const c of cells) on ? picked.add(c) : picked.delete(c);
+  drawPicked();
+  back();
+}
+const togglePick = (c) => setPicked([c], !picked.has(c));
+
+// Every cell touched by the rectangle between two map points.
+function cellsBetween(a, b) {
+  const n = 2 ** GRID_Z, cx = (lng) => Math.floor((lng + 180) / 360 * n);  // unwrapped, so a box across 180° works
+  const cy = (lat) => cellXY(latlngToCell({ lat, lng: 0 }, GRID_Z))[1];
+  let x0 = cx(Math.min(a.lng, b.lng)), x1 = cx(Math.max(a.lng, b.lng));
+  if (x1 - x0 >= n) x1 = x0 + n - 1;
+  const y0 = cy(Math.max(a.lat, b.lat)), y1 = cy(Math.min(a.lat, b.lat)), out = [];
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push(`${GRID_Z}/${((x % n) + n) % n}/${y}`);
+  return out;
+}
+
+// Shift + drag adds a rectangle of cells (replaces Leaflet's shift-drag zoom). Shift + click toggles one cell.
+map.boxZoom.disable();
+map.on("mousedown", (e) => {
+  const ev = e.originalEvent;
+  if (!ev.shiftKey || ev.button !== 0) return;
+  ev.preventDefault();
+  map.dragging.disable();
+  const start = e.latlng, p0 = e.containerPoint;
+  let box = null;
+  const move = (m) => {
+    const ll = map.mouseEventToLatLng(m);
+    if (!box && map.mouseEventToContainerPoint(m).distanceTo(p0) < 5) return;
+    box ? box.setBounds(L.latLngBounds(start, ll))
+      : box = L.rectangle(L.latLngBounds(start, ll), { pane: "picked", color: css("--accent"), weight: 1.5, dashArray: "5 4",
+        fillOpacity: .08, interactive: false }).addTo(map);
+  };
+  const up = (u) => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    map.dragging.enable();
+    if (box) { box.remove(); setPicked(cellsBetween(start, map.mouseEventToLatLng(u)), true); }
+    else togglePick(latlngToCell(start, GRID_Z));
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+});
+
+map.on("click", (e) => {
+  const ev = e.originalEvent, cell = latlngToCell(e.latlng, GRID_Z);
+  if (ev.shiftKey) return;  // handled on mousedown
+  if (picked.size || ev.ctrlKey || ev.metaKey) togglePick(cell);
+  else select(cell, false);
+});
 
 // ---- panel ----
 const panel = document.getElementById("panel");
@@ -180,18 +264,83 @@ function legend() {
   return box;
 }
 
-async function showHome() {
+function clearFocus() {
   selected = null;
   if (selectedLayer) { selectedLayer.remove(); selectedLayer = null; }
   countryLayer.clearLayers();
+}
+
+const back = () => picked.size ? showPicked() : showHome();
+
+function closeButton() {
+  const b = el("button", { class: "close", type: "button", "aria-label": "Close" }, "×");
+  b.onclick = back;
+  return b;
+}
+
+function button(label, onclick, cls = "btn") {
+  const b = el("button", { class: cls, type: "button" }, label);
+  b.onclick = onclick;
+  return b;
+}
+
+const selectHint = () => el("p", { class: "muted hint" }, el("kbd", {}, "Ctrl"), " / ", el("kbd", {}, "⌘"),
+  " + click to select several cells, ", el("kbd", {}, "Shift"), " + drag to select a rectangle.");
+
+function contributeCommand(cells) {
+  return [el("p", { class: "muted" }, "Needs Python 3 and a Strava account. Run in a terminal:"),
+    copyBlock(`curl -fsSO ${ORIGIN}/contribute.py\npython3 contribute.py --area ${cells.join(" ")} --name "Your name"`),
+    el("p", { class: "muted" }, "It asks for your Strava cookies and explains where to find them. "
+      + (cells.length === 1 ? `Takes about ${HOURS_PER_CELL} hours. ` : "Cells are done one after the other, "
+        + `about ${HOURS_PER_CELL} hours each (${fmt(cells.length * HOURS_PER_CELL)} hours in total). `)
+      + "Tiles are saved in ./strava_tiles. Stop any time and re-run the same command to resume.")];
+}
+
+function showPicked() {
+  clearFocus();
+  const cells = [...picked].sort(byCell);
+  history.replaceState(null, "", `#cells=${cells.join(",")}`);
+  const busy = cells.filter(isBusy), todo = cells.filter((c) => !isBusy(c));
+  const archived = cells.filter((c) => stateOf(c) === "archived");
+  const counts = {};
+  for (const c of cells) counts[stateOf(c)] = (counts[stateOf(c)] || 0) + 1;
+  const summary = ["free", "partial", "archived", "uploaded", "in_progress"].filter((s) => counts[s])
+    .map((s) => `${fmt(counts[s])} ${STATE_LABEL[s].toLowerCase()}`).join(" · ");
+
+  const body = [el("h2", {}, `${plural(cells.length, "cell")} selected`), el("p", { class: "muted" }, summary),
+    el("div", {}, button("Clear selection", () => { picked.clear(); drawPicked(); showHome(); }),
+      ...(archived.length && archived.length < cells.length
+        ? [button(`Leave out ${plural(archived.length, "archived cell")}`, () => setPicked(archived, false))] : [])),
+    el("p", { class: "muted hint" }, "Click cells on the map to add or remove them. ", el("kbd", {}, "Shift"),
+      " + drag adds a rectangle.")];
+  if (todo.length) {
+    body.push(el("h3", {}, `Archive ${todo.length === 1 ? "it" : `these ${fmt(todo.length)} cells`}`), ...contributeCommand(todo));
+    if (busy.length) body.push(el("p", { class: "muted" }, `${plural(busy.length, "cell is", "cells are")} already being archived and left out of the command.`));
+  } else {
+    body.push(el("p", {}, "Every selected cell is already being archived."));
+  }
+  body.push(el("h3", {}, "Add a country"), countryPicker(), el("h3", {}, "Selected cells"),
+    el("ul", { class: "list" }, ...cells.map((c) => {
+      const [x, y] = cellXY(c), link = el("a", { href: `#area=${c}` }, c);
+      link.onclick = (ev) => { ev.preventDefault(); map.flyToBounds(cellBounds(GRID_Z, x, y), { padding: [60, 60], maxZoom: 8, duration: .6 }); };
+      const rm = el("button", { class: "x", type: "button", "aria-label": `Remove ${c}` }, "×");
+      rm.onclick = () => togglePick(c);
+      return el("li", {}, link, el("span", { class: "muted" }, STATE_LABEL[stateOf(c)], " ", rm));
+    })));
+  panel.replaceChildren(...body);
+}
+
+async function showHome() {
+  clearFocus();
   history.replaceState(null, "", location.pathname);
   panel.replaceChildren(
     el("h2", {}, "Help archive the heatmap"),
     el("p", { class: "muted" }, "The world is split into cells. Click any cell on the map to see who archived it, or to archive it yourself."),
+    selectHint(),
     el("h3", {}, "Find a country"), countryPicker(),
     el("h3", {}, "How it works"),
     (() => { const ol = el("ol");
-      ol.append(el("li", {}, "Pick a cell or a country that is not archived yet and copy its command."),
+      ol.append(el("li", {}, "Pick one or more cells, or a country, that are not archived yet and copy the command."),
         el("li", {}, "The script reserves the cell and downloads its tiles on your computer, with your own Strava login. Your cookie is only sent to Strava, never to this site."),
         el("li", {}, "The tiles are uploaded here. You keep your own copy."));
       return ol; })(),
@@ -214,16 +363,15 @@ async function showHome() {
 }
 
 async function select(area, fly) {
+  clearFocus();
   selected = area;
   history.replaceState(null, "", `#area=${area}`);
   const [z, x, y] = area.split("/").map(Number);
   const bounds = cellBounds(z, x, y);
-  if (selectedLayer) selectedLayer.remove();
   selectedLayer = L.rectangle(bounds, { color: css("--accent"), weight: 2.5, fill: false, interactive: false }).addTo(map);
   if (fly) map.flyToBounds(bounds, { padding: [60, 60], maxZoom: 8, duration: .6 });
 
-  const close = el("button", { class: "close", type: "button", "aria-label": "Close" }, "×");
-  close.onclick = showHome;
+  const close = closeButton();
   panel.replaceChildren(close, el("h2", {}, `Cell ${area}`), el("p", { class: "muted" }, "Loading…"));
   let data;
   try { data = await (await fetch(`/api/areas/${area}`)).json(); } catch { return; }
@@ -238,12 +386,9 @@ async function select(area, fly) {
   if (s.last_archived_at) body.push(el("p", {}, `Last archived ${date(s.last_archived_at)} · ${fmt(s.tiles)} tiles`));
   if (s.contributors && s.contributors.length) body.push(el("p", { class: "muted" }, `By ${s.contributors.join(", ")}`));
 
+  body.push(el("div", {}, button(picked.has(area) ? "Remove from selection" : "Add to selection", () => togglePick(area))));
   if (s.state !== "in_progress" && s.state !== "uploaded") {
-    body.push(el("h3", {}, s.state === "free" ? "Archive this cell" : "Refresh this cell"),
-      el("p", { class: "muted" }, "Needs Python 3 and a Strava account. Run in a terminal:"),
-      copyBlock(`curl -fsSO ${ORIGIN}/contribute.py\npython3 contribute.py --area ${area} --name "Your name"`),
-      el("p", { class: "muted" }, `It asks for your Strava cookies and explains where to find them. Takes about ${HOURS_PER_CELL} hours. `
-        + "Tiles are saved in ./strava_tiles. Re-run the same command to resume if it stops."));
+    body.push(el("h3", {}, s.state === "free" ? "Archive this cell" : "Refresh this cell"), ...contributeCommand([area]));
   }
   if (data.history.length) {
     body.push(el("h3", {}, "History"));
@@ -257,24 +402,93 @@ async function select(area, fly) {
 // ---- countries ----
 const countryLayer = L.layerGroup().addTo(map);
 
-async function loadCountries() {
-  if (!countries) {
-    const topo = await (await fetch(COUNTRIES_URL)).json();
-    countries = new Map(topojson.feature(topo, topo.objects.countries).features
+// The atlas abbreviates some names; show them in full. Keys stay the atlas names (used in #country=…).
+const COUNTRY_LABEL = {
+  "United States of America": "United States", "Dem. Rep. Congo": "DR Congo", "Central African Rep.": "Central African Republic",
+  "Dominican Rep.": "Dominican Republic", "Eq. Guinea": "Equatorial Guinea", "S. Sudan": "South Sudan", "W. Sahara": "Western Sahara",
+  "Bosnia and Herz.": "Bosnia and Herzegovina", "N. Cyprus": "Northern Cyprus", "Macedonia": "North Macedonia", "eSwatini": "Eswatini",
+  "Antigua and Barb.": "Antigua and Barbuda", "St. Vin. and Gren.": "Saint Vincent and the Grenadines",
+  "St. Kitts and Nevis": "Saint Kitts and Nevis", "St. Pierre and Miquelon": "Saint Pierre and Miquelon",
+  "St-Barthélemy": "Saint Barthélemy", "Fr. Polynesia": "French Polynesia", "Fr. S. Antarctic Lands": "French Southern Lands",
+  "Br. Indian Ocean Ter.": "British Indian Ocean Territory", "Indian Ocean Ter.": "Australian Indian Ocean Territories",
+  "S. Geo. and the Is.": "South Georgia and the South Sandwich Islands", "Heard I. and McDonald Is.": "Heard Island and McDonald Islands",
+  "Wallis and Futuna Is.": "Wallis and Futuna", "Faeroe Is.": "Faroe Islands", "N. Mariana Is.": "Northern Mariana Islands",
+  "U.S. Virgin Is.": "U.S. Virgin Islands",
+};
+const COUNTRY_ALIASES = {
+  "United States of America": ["USA", "US", "America"], "United Kingdom": ["UK", "Great Britain", "Britain", "England", "Scotland", "Wales", "Northern Ireland"],
+  "Czechia": ["Czech Republic"], "Dem. Rep. Congo": ["Democratic Republic of the Congo", "DRC", "Zaire"], "Congo": ["Republic of the Congo", "Brazzaville"],
+  "Côte d'Ivoire": ["Ivory Coast"], "eSwatini": ["Swaziland"], "Myanmar": ["Burma"], "Timor-Leste": ["East Timor"], "Cabo Verde": ["Cape Verde"],
+  "Netherlands": ["Holland"], "South Korea": ["Korea"], "Russia": ["Russian Federation"], "Germany": ["Deutschland"], "Spain": ["España"],
+  "Switzerland": ["Suisse", "Schweiz"], "Morocco": ["Maroc"], "Algeria": ["Algérie"], "Belgium": ["Belgique", "België"], "Italy": ["Italia"],
+  "Austria": ["Österreich"], "Greece": ["Hellas"], "Turkey": ["Türkiye"], "Japan": ["Nippon"], "China": ["PRC"], "Taiwan": ["ROC"],
+};
+const fold = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const countryLabel = (key) => COUNTRY_LABEL[key] || key;
+let countriesPromise = null, countryIndex = null;
+
+function loadCountries() {
+  countriesPromise ??= fetch(COUNTRIES_URL).then((r) => r.ok ? r.json() : Promise.reject(new Error(r.status))).then((topo) => {
+    const byName = new Map(topojson.feature(topo, topo.objects.countries).features
       .filter((f) => f.geometry).map((f) => [f.properties.name, f]));
-  }
-  return countries;
+    countryIndex = [...byName.keys()].map((key) => ({ key, label: countryLabel(key),
+      names: [countryLabel(key), key, ...(COUNTRY_ALIASES[key] || [])].map(fold) }));
+    return byName;
+  }).catch((err) => { countriesPromise = null; throw err; });  // let a later attempt retry
+  return countriesPromise;
+}
+
+// Best matches first: exact name or alias ("uk"), name starts with the query, any word or alias does, it appears anywhere.
+function searchCountries(q) {
+  const f = fold(q);
+  if (!f) return [];
+  const score = (c) => c.names.includes(f) ? 0 : c.names[0].startsWith(f) ? 1 : c.names.some((n) => ` ${n}`.includes(` ${f}`)) ? 2
+    : c.names.some((n) => n.includes(f)) ? 3 : -1;
+  return countryIndex.map((c) => [score(c), c]).filter(([s]) => s >= 0)
+    .sort(([a, x], [b, y]) => a - b || x.label.localeCompare(y.label)).slice(0, 8).map(([, c]) => c);
 }
 
 function countryPicker() {
-  const input = el("input", { class: "country", list: "country-list", placeholder: "Type a country name", "aria-label": "Country" });
-  const list = el("datalist", { id: "country-list" });
-  input.addEventListener("focus", async () => {
-    try { list.replaceChildren(...[...(await loadCountries()).keys()].sort().map((n) => el("option", { value: n }))); }
-    catch { input.placeholder = "Could not load the country list"; }
-  }, { once: true });
-  input.addEventListener("change", () => { if (countries && countries.has(input.value)) selectCountry(input.value); });
-  return el("div", {}, input, list);
+  const input = el("input", { class: "country", type: "search", placeholder: "Type a country name", "aria-label": "Country",
+    autocomplete: "off", spellcheck: "false", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false" });
+  const list = el("ul", { class: "results", role: "listbox" });
+  let hits = [], active = 0;
+  const note = (text) => { hits = []; list.replaceChildren(el("li", { class: "muted" }, text)); };
+  const render = () => {
+    input.setAttribute("aria-expanded", String(hits.length > 0));
+    list.replaceChildren(...hits.map((c, i) => {
+      const li = el("li", { role: "option", "aria-selected": String(i === active) }, c.label);
+      li.onmousedown = (ev) => { ev.preventDefault(); selectCountry(c.key); };  // mousedown: before the input loses focus
+      return li;
+    }));
+  };
+  const update = async () => {
+    const q = input.value;
+    if (!fold(q)) { hits = []; return render(); }
+    if (!countryIndex) {
+      note("Loading countries…");
+      try { await loadCountries(); } catch { return note("Could not load the country list. Try again in a moment."); }
+      if (input.value !== q) return;
+    }
+    hits = searchCountries(q); active = 0;
+    hits.length ? render() : note("No country matches.");
+  };
+  input.addEventListener("input", update);
+  input.addEventListener("focus", update);
+  input.addEventListener("keydown", (ev) => {
+    if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && hits.length) {
+      ev.preventDefault();
+      active = (active + (ev.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length;
+      render();
+    } else if (ev.key === "Enter" && hits[active]) {
+      ev.preventDefault();
+      selectCountry(hits[active].key);
+    } else if (ev.key === "Escape") {
+      hits = []; render();
+    }
+  });
+  input.addEventListener("blur", () => { hits = []; render(); });
+  return el("div", { class: "search" }, input, list);
 }
 
 function inPolygon(lon, lat, rings) {  // even-odd rule, so holes work
@@ -323,30 +537,28 @@ function countryCells(feature) {
 async function selectCountry(name) {
   let f;
   try { f = (await loadCountries()).get(name); } catch { return; }
-  if (!f) return showHome();
-  selected = null;
-  if (selectedLayer) { selectedLayer.remove(); selectedLayer = null; }
+  if (!f) return back();
+  clearFocus();
   history.replaceState(null, "", `#country=${encodeURIComponent(name)}`);
-  countryLayer.clearLayers();
   const outline = L.geoJSON(f, { style: { color: css("--accent"), weight: 2, fill: false }, interactive: false }).addTo(countryLayer);
   map.flyToBounds(outline.getBounds(), { padding: [40, 40], maxZoom: 7, duration: .6 });
 
-  const cells = countryCells(f), stateOf = (c) => (areas.get(c) || { state: "free" }).state;
+  const cells = countryCells(f);
   const archived = cells.filter((c) => stateOf(c) === "archived").length;
-  const busy = cells.filter((c) => stateOf(c) === "in_progress" || stateOf(c) === "uploaded").length;
+  const busy = cells.filter(isBusy).length;
   const todo = cells.filter((c) => stateOf(c) === "free" || stateOf(c) === "partial");
   const pct = archived / cells.length * 100;
-  const close = el("button", { class: "close", type: "button", "aria-label": "Close" }, "×");
-  close.onclick = showHome;
-  const body = [close, el("h2", {}, name),
+  const newToSelection = todo.filter((c) => !picked.has(c));
+  const body = [closeButton(), el("h2", {}, countryLabel(name)),
     el("div", { class: "meter", role: "img", "aria-label": `${pct.toFixed(0)}% archived` }, el("div", { style: `width:${pct}%` })),
     el("p", {}, `${fmt(archived)} of ${fmt(cells.length)} cells archived (${pct.toFixed(0)}%)${busy ? `, ${busy} in progress` : ""}.`)];
+  if (newToSelection.length) {
+    body.push(el("div", {}, button(`Add ${todo.length === newToSelection.length ? "its" : "the other"} ${plural(newToSelection.length, "remaining cell")} to the selection`,
+      () => setPicked(newToSelection, true))),
+      el("p", { class: "muted hint" }, "Combine several countries or cells into one command."));
+  }
   if (todo.length) {
-    body.push(el("h3", {}, `Archive the ${todo.length === 1 ? "remaining cell" : `${todo.length} remaining cells`}`),
-      el("p", { class: "muted" }, "Needs Python 3 and a Strava account. Run in a terminal:"),
-      copyBlock(`curl -fsSO ${ORIGIN}/contribute.py\npython3 contribute.py --area ${todo.join(" ")} --name "Your name"`),
-      el("p", { class: "muted" }, `Cells are done one after the other, about ${HOURS_PER_CELL} hours each `
-        + `(${fmt(todo.length * HOURS_PER_CELL)} hours in total). Stop any time and re-run the same command to resume.`));
+    body.push(el("h3", {}, `Archive the ${todo.length === 1 ? "remaining cell" : `${fmt(todo.length)} remaining cells`}`), ...contributeCommand(todo));
   } else {
     body.push(el("p", {}, "Every cell of this country is archived or in progress. Thank you!"));
   }
@@ -360,6 +572,7 @@ async function refresh() {
     GRID_Z = a.grid_zoom;
     areas = new Map(a.areas.map((x) => [x.area, x]));
     drawAreas();
+    drawPicked();
     const pct = (st.areas_archived / st.areas_total * 100);
     document.getElementById("stats").replaceChildren(
       el("span", {}, el("b", {}, fmt(st.areas_archived)), ` cells archived (${pct < 1 && pct > 0 ? pct.toFixed(2) : pct.toFixed(1)}%)`),
@@ -372,8 +585,17 @@ async function refresh() {
 }
 
 setInterval(refresh, 60_000);
+loadCountries().catch(() => {});  // warm up the search; the picker retries on failure
 const m = location.hash.match(/area=(\d+\/\d+\/\d+)/), c = location.hash.match(/country=([^&]+)/);
-refresh().then(() => c ? selectCountry(decodeURIComponent(c[1])) : m ? select(m[1], true) : showHome());
+const many = location.hash.match(/cells=([\d\/,]+)/);
+refresh().then(() => {
+  if (many) {
+    for (const cell of many[1].split(",")) if (/^\d+\/\d+\/\d+$/.test(cell) && cell.startsWith(`${GRID_Z}/`)) picked.add(cell);
+    drawPicked();
+    if (picked.size) map.fitBounds(L.featureGroup(pickLayer.getLayers()).getBounds(), { padding: [40, 40], maxZoom: 7 });
+  }
+  c ? selectCountry(decodeURIComponent(c[1])) : m ? select(m[1], true) : back();
+});
 </script>
 </body>
 </html>
