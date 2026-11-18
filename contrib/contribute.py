@@ -22,7 +22,9 @@ Only the Python standard library is needed.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import math
 import os
 import re
 import sys
@@ -31,6 +33,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -57,6 +60,49 @@ COOKIE_FILE = Path("~/.strava_cookie").expanduser()
 BATCH = 300
 LEVELS = [(1, 1.0), (1, 0.5), (2, 0.25), (4, 0.1), (8, 0.0)]  # (workers, delay before each tile), one step up per clean batch
 PASSES = 5  # passes over the area before giving up on tiles that keep failing
+
+# 1x1 degree squares that touch land (Natural Earth 10m land, small islands included), as a zlib'd
+# bitmap: bit (lat + 90) * 360 + (lon + 180) for the square lat..lat+1, lon..lon+1. Open sea is
+# never downloaded: Strava has no activity there, and it is ~70% of the world.
+LAND = zlib.decompress(base64.b64decode(
+    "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"
+    "kV2sHY6Dxz9w7hzo"
+))
+
+
+def on_land(tx: int, ty: int) -> bool:
+    n = 2**ZOOM
+    lon = (tx + 0.5) / n * 360 - 180
+    lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (ty + 0.5) / n))))
+    if not -60 <= lat < 85:
+        return False
+    i = (math.floor(lat) + 90) * 360 + math.floor(lon) + 180
+    return bool(LAND[i // 8] >> (i % 8) & 1)
 
 
 def parse_cookie(text: str) -> str:
@@ -105,9 +151,10 @@ def tile_path(out_dir: Path, tx: int, ty: int) -> Path:
 
 
 def missing_tiles(out_dir: Path, z: int, x: int, y: int) -> list[tuple[int, int]]:
-    """Zoom-15 tiles of the area that are neither on disk nor known to be empty."""
+    """Zoom-15 land tiles of the area that are neither on disk nor known to be empty."""
     s = 2 ** (ZOOM - z)
-    want = dict.fromkeys((tx, ty) for tx in range(x * s, (x + 1) * s) for ty in range(y * s, (y + 1) * s))
+    want = dict.fromkeys((tx, ty) for tx in range(x * s, (x + 1) * s) for ty in range(y * s, (y + 1) * s)
+                         if on_land(tx, ty))
     empty = out_dir / "empty.txt"
     if empty.exists():
         # ponytail: reads the whole list per area (~1s per million lines), split it per area if it gets slow

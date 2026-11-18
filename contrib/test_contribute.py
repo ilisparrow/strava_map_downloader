@@ -44,6 +44,21 @@ assert complete
 complete, out, _ = run(lambda n, t: 500 if t == (16000, 12000) else 404)
 assert not complete and c.missing_tiles(out, *AREA) == [(16000, 12000)]
 
+# open sea: nothing to fetch, the area is complete straight away
+AREA = (12, 1593, 1700)  # mid-Atlantic, ~30N 40W
+complete, _, calls = run(lambda n, t: 200)
+assert complete and calls == []
+AREA = (12, 2000, 1500)
+
+# land mask spot checks (z15 tile of a lat/lon point)
+def z15(lat, lon):
+    n = 2**15
+    return int((lon + 180) / 360 * n), int((1 - c.math.asinh(c.math.tan(c.math.radians(lat))) / c.math.pi) / 2 * n)
+for name, lat, lon, land in [("Sahara", 23.5, 10.5, True), ("Moscow", 55.7, 37.6, True), ("Malta", 35.9, 14.4, True),
+                             ("Chukotka, east of 180", 66.5, -175.5, True), ("mid-Atlantic", 30.5, -40.5, False),
+                             ("Pacific", 0.5, -140.5, False), ("Antarctica (skipped)", -75, 0, False)]:
+    assert c.on_land(*z15(lat, lon)) == land, name
+
 # cookie parsing: header string, Firefox rows, Firefox JSON
 want = "a=1; b=x.y~z_-"
 assert c.parse_cookie(want) == want
