@@ -359,10 +359,14 @@ def _area_summaries(db: sqlite3.Connection, area: str | None = None) -> list[dic
         done = archived or partial
         latest = max(done, key=lambda j: j["archived_at"] or j["updated_at"]) if done else None
         names = sorted({j["name"] for j in jobs if j["name"] and (j["status"] != "abandoned" or j["tiles"])})
+        # A cell often arrives over several uploads (partial ones, then the final one): add them up per person.
+        per_person: dict[str, int] = defaultdict(int)
+        for j in archived + partial:
+            per_person[j["name"] or j["ip_hash"]] += j["tiles"]
         out.append({
             "area": key,
             "state": state,
-            "tiles": latest["tiles"] if latest else 0,
+            "tiles": max(per_person.values(), default=0),
             "copies": len(archived) + len(uploaded),  # complete downloads of the area, by anyone
             "last_archived_at": (latest["archived_at"] or latest["updated_at"]) if latest else None,
             "contributors": names,

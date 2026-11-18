@@ -394,7 +394,7 @@ async function select(area, fly) {
     body.push(el("h3", {}, "History"));
     body.push(el("ul", { class: "list" }, ...data.history.map((h) => el("li", {},
       el("span", {}, h.name || "anonymous"),
-      el("span", { class: "muted" }, `${h.status === "active" ? "in progress" : h.status === "complete" ? "uploaded" : h.status} · ${date(h.archived_at || h.completed_at || h.created_at)}${h.tiles ? ` · ${fmt(h.tiles)} tiles` : ""}`)))));
+      el("span", { class: "muted" }, `${h.status === "active" ? "in progress" : h.status === "complete" ? "uploaded" : h.status === "abandoned" ? "partial" : h.status} ·${date(h.archived_at || h.completed_at || h.created_at)}${h.tiles ? ` · ${fmt(h.tiles)} tiles` : ""}`)))));
   }
   panel.replaceChildren(...body);
 }
