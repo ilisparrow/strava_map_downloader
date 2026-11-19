@@ -1,9 +1,40 @@
-# Strava heatmap archive — community infrastructure
+# Strava heatmap archive
 
-Lets anyone archive areas of the Strava global heatmap into one shared archive,
-and shows everyone what has already been archived.
+A community effort to save the Strava global heatmap before it disappears.
+Volunteers each download a piece of the world with their own Strava account,
+keep a copy, and upload it to one shared archive. The map shows what is
+already saved and what still needs someone.
 
-**Public site:** https://strava.iliasamri.com
+**Map and instructions:** https://strava.iliasamri.com
+
+## Help archive
+
+You need Python 3 and a Strava account. Pick a cell (or a whole country) on
+the map that isn't green yet, and run the command it shows, for example:
+
+```bash
+curl -fsSO https://strava.iliasamri.com/contribute.py
+python3 contribute.py --area 6/33/22 --name "Your name"
+python3 contribute.py --area 6/31/25 6/32/25 --name "Your name"   # several cells, one after the other
+```
+
+* The first time, it asks for your Strava cookies and explains where to copy
+  them from (the browser's developer tools). They last about a day, and it asks
+  again when they expire.
+* A cell takes a few hours. Stop any time and re-run the same command to resume.
+* Only land is downloaded. Open sea has no activity and is skipped.
+* **You keep a full copy** in `./strava_tiles`. Uploads are temporary bundles of
+  those files, deleted after sending. Your tiles are never deleted.
+* **Your cookie never leaves your computer**, except to Strava itself. You can
+  check: `contribute.py` is one plain Python file with three network calls.
+  `fetch()` asks Strava for a tile (the only place the cookie is sent).
+  `Hub.call()` talks to this archive (cell name, your display name, a job token).
+  `put()` uploads a bundle of PNG tiles. Your cookie is also saved to
+  `~/.strava_cookie` so you don't have to paste it every time.
+* Bulk downloading may break Strava's terms of service, and Strava can block
+  the account used. Use it knowing that.
+
+## How it works
 
 ```
 Contributor's PC               VPS (strava.iliasamri.com)                Owner's laptop
@@ -38,22 +69,15 @@ contribute.py                  hub: FastAPI + SQLite (Docker)             puller
 ## The downloader
 
 `download_area()` in `contrib/contribute.py` fetches the zoom-15 "hot" heatmap
-for every tile of the area into `out_dir/15/<x>/<y>.png`, and lists tiles with
-no activity (404) in `out_dir/empty.txt`. It speeds up step by step, backs off
+for every land tile of the area into `out_dir/15/<x>/<y>.png`, and lists tiles
+with no activity (404) in `out_dir/empty.txt`. Land is a built-in 1x1 degree
+mask (`LAND`, Natural Earth 10m land, small islands included). It speeds up step by step, backs off
 on 429, waits out network outages, and asks for fresh cookies when Strava
 refuses them. An area is only reported complete when every tile answered 200
 or 404. Otherwise what was downloaded is uploaded and the area shows as
 partial. Self-check, no network: `cd contrib && python3 test_contribute.py`.
 
 Pushing to `main` redeploys, and the hub serves the new script at `/contribute.py`.
-
-## Contributing (what users run)
-
-```bash
-curl -fsSO https://strava.iliasamri.com/contribute.py
-python3 contribute.py --area 6/33/22 --name "Your name"   # re-run to resume
-python3 contribute.py --area 6/31/25 6/32/25 --name "Your name"   # several areas, e.g. a whole country from the map
-```
 
 ## Owner: pulling the tiles
 

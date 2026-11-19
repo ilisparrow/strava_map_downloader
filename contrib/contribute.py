@@ -126,8 +126,11 @@ def ask_cookie(why: str) -> str:
     if not sys.stdin.isatty():
         raise SystemExit(f"{why} Put fresh cookies in {COOKIE_FILE} (or pass --cookie) and run the same command again.")
     print(f"\n{why}")
-    print("Log in on https://www.strava.com/maps/global-heatmap, open the developer tools,")
-    print("Storage (Firefox) or Application (Chrome) > Cookies > strava.com, select all rows and copy.")
+    print("1. Log in and open https://www.strava.com/maps/global-heatmap")
+    print("2. Open the developer tools (F12), Network tab, and move the map a little.")
+    print("3. Click a request to content-a.strava.com (a .png tile).")
+    print("   Firefox: open its Cookies tab, select all rows, copy.")
+    print("   Chrome/Edge: Headers > Request Headers, right-click 'cookie', copy value.")
     cookie = ""
     while not cookie_ok(cookie):
         print("Paste the cookies (any format), then press Enter on an empty line:")
@@ -189,9 +192,12 @@ def bar(done: int, total: int, rate: float) -> str:
     return f"\r  [{'#' * int(frac * 30):<30}] {frac:4.0%}  {done:,}/{total:,} tiles  {rate:.0f}/s  {eta}   "
 
 
+level = 0  # index into LEVELS, kept from one area to the next so each area doesn't start slow again
+
+
 def download_area(z: int, x: int, y: int, cookie: str, out_dir: Path) -> tuple[bool, str]:
     """Fetch every missing tile of the area. Returns (complete, cookie in use, which may have been renewed)."""
-    level = 0
+    global level
     for _ in range(PASSES):
         queue = missing_tiles(out_dir, z, x, y)
         if not queue:
