@@ -132,3 +132,9 @@ cd /tmp && curl -fsSO http://127.0.0.1:8000/contribute.py && python3 contribute.
 STRAVA_ADMIN_TOKEN=dev-admin-token python3 puller/puller.py --hub http://127.0.0.1:8000 --archive /tmp/archive
 dev/setup.sh --down   # remove everything
 ```
+
+## License
+
+The code is under the MIT license (see `LICENSE`): provided as is, without
+warranty and without support. The heatmap tiles are Strava's data. This license
+does not cover them, and their use is subject to Strava's terms.
