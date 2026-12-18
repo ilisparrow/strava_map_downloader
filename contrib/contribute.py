@@ -367,6 +367,31 @@ def put(url: str, headers: dict, path: Path, size: int, label: str) -> None:
 
 # ============================================================================ main
 
+def save_progress(path: Path, text: str) -> None:
+    """Replace progress atomically, so an interruption cannot leave half a file."""
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+            tmp = Path(f.name)
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def record_upload(state: dict, state_path: Path, uploaded_path: Path) -> None:
+    """Keep the pending manifest until both local progress files are updated."""
+    done = set(uploaded_path.read_text().split()) if uploaded_path.exists() else set()
+    done.update(state["pending"])
+    save_progress(uploaded_path, "".join(rel + "\n" for rel in sorted(done)))
+    state["next_idx"] += 1
+    del state["pending"]
+    save_progress(state_path, json.dumps(state))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--area", required=True, nargs="+", help="area(s) to archive, e.g. 6/33/22 (click it on the map)")
@@ -402,7 +427,7 @@ def archive_area(z: int, x: int, y: int, args, hub: Hub, out_dir: Path, cookie: 
         print(f"{area}: already archived from this computer, skipped (delete {done_path} to redo it).")
         return cookie
 
-    if args.skip_download:  # don't reserve an area just to upload nothing
+    if args.skip_download and not state_path.exists():  # don't reserve an area just to upload nothing
         done = set(uploaded_path.read_text().split()) if uploaded_path.exists() else set()
         if all(rel in done for rel, _ in tiles_in(out_dir, z, x, y)) and missing_tiles(out_dir, z, x, y):
             print(f"{area}: nothing new to upload and not finished yet, skipped.")
@@ -414,12 +439,26 @@ def archive_area(z: int, x: int, y: int, args, hub: Hub, out_dir: Path, cookie: 
         state = {}  # reservation from another hub (e.g. a dev one)
     if state:
         try:
-            status = hub.call("GET", f"/api/jobs/{state['job_id']}", token=state["token"])["status"]
-        except HubError:
+            job = hub.call_retrying("GET", f"/api/jobs/{state['job_id']}", token=state["token"])
+            status = job["status"]
+        except HubError as exc:
+            if exc.status != 404:
+                raise
             status = "unknown"
         if status != "active":
             print(f"Previous reservation is {status}, reserving {area} again.")
             state = {}
+        else:
+            accepted = {chunk["idx"] for chunk in job["chunks"] if chunk["status"] in ("uploaded", "pulled")}
+            if state.get("pending") and state["next_idx"] in accepted:
+                record_upload(state, state_path, uploaded_path)
+                print("Recovered the last confirmed upload.")
+            # Older scripts did not save chunk manifests. Never guess which files
+            # an accepted chunk contained: re-upload unrecorded files at a new index.
+            next_idx = max(accepted, default=-1) + 1
+            if not state.get("pending") and next_idx > state["next_idx"]:
+                state["next_idx"] = next_idx
+                save_progress(state_path, json.dumps(state))
     if not state.get("job_id"):
         try:
             job = hub.call_retrying("POST", "/api/jobs", {"area": area, "name": args.name})
@@ -429,8 +468,7 @@ def archive_area(z: int, x: int, y: int, args, hub: Hub, out_dir: Path, cookie: 
                 return cookie
             raise SystemExit(f"Could not reserve {area}: {exc.detail}")
         state = {"hub": hub.base, "job_id": job["job_id"], "token": job["token"], "next_idx": 0}
-        state_path.write_text(json.dumps(state))
-        os.chmod(state_path, 0o600)
+        save_progress(state_path, json.dumps(state))
         print(f"Reserved {area} for {job['expires_in_hours']}h (renewed while uploading).")
     else:
         print(f"Resuming {area}.")
@@ -445,21 +483,24 @@ def archive_area(z: int, x: int, y: int, args, hub: Hub, out_dir: Path, cookie: 
 
     # 3. upload whatever has not been uploaded yet
     done = set(uploaded_path.read_text().split()) if uploaded_path.exists() else set()
-    todo = [f for f in tiles_in(out_dir, z, x, y) if f[0] not in done]
+    pending = state.get("pending", [])
+    recorded = done | set(pending)
+    todo = [f for f in tiles_in(out_dir, z, x, y) if f[0] not in recorded]
     chunks = plan_chunks(todo)
-    print(f"{len(done)} tiles already uploaded, {len(todo)} to upload in {len(chunks)} chunk(s).")
+    if pending:
+        chunks.insert(0, [(rel, (out_dir / rel).stat().st_size) for rel in pending])
+    print(f"{len(done)} tiles already uploaded, {len(todo) + len(pending)} to upload in {len(chunks)} chunk(s).")
     with tempfile.TemporaryDirectory(prefix="strava-contrib-") as tmp:
         for n, files in enumerate(chunks, 1):
             idx = state["next_idx"]
             tar_path = Path(tmp) / f"{idx:05d}.tar"
             size = build_tar(out_dir, files, tar_path)
+            state["pending"] = [rel for rel, _ in files]
+            save_progress(state_path, json.dumps(state))
             grant = hub.call_retrying("POST", f"/api/jobs/{job_id}/chunks", {"idx": idx, "size": size}, token=token)
             put(grant["url"], grant["headers"], tar_path, size, f"chunk {n}/{len(chunks)}")
             hub.call_retrying("POST", f"/api/jobs/{job_id}/chunks/{idx}/uploaded", {}, token=token)
-            with open(uploaded_path, "a") as f:
-                f.write("".join(rel + "\n" for rel, _ in files))
-            state["next_idx"] = idx + 1
-            state_path.write_text(json.dumps(state))
+            record_upload(state, state_path, uploaded_path)
             tar_path.unlink()
 
     # 4. done. A complete area is reported even with 0 chunks: "no activity anywhere" is worth archiving too.
